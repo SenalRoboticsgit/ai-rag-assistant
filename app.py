@@ -1,12 +1,13 @@
 import streamlit as st
 from pypdf import PdfReader
 from google import genai
+from google.genai import types
 import numpy as np
 import os
 
 st.set_page_config(page_title="Fast Hybrid AI Assistant", page_icon="⚡", layout="wide")
 st.title("⚡ Fast Hybrid AI Knowledge Assistant")
-st.caption("සජීවී Streaming පිළිතුරු සමඟ PDF සහ ඕනෑම ප්‍රශ්නයකට ක්ෂණිකව උත්තර දෙන AI සහායකයා")
+st.caption("PDF ගොනු වලින් මෙන්ම ලෝකයේ ඕනෑම ප්‍රශ්නයකට ක්ෂණිකව පිළිතුරු දෙන ඔයාගේ AI සහායකයා")
 
 MEMORY_FILE = "rag_memory.npz"
 
@@ -55,7 +56,6 @@ def get_text_chunks(text, chunk_size=1200, overlap=150):
         start += chunk_size - overlap
     return chunks
 
-# Batch Embedding for 10x faster PDF processing
 def get_batch_embeddings(client, texts):
     res = client.models.embed_content(
         model="gemini-embedding-001",
@@ -69,16 +69,6 @@ def find_top_chunks(query_vec, doc_vecs, chunks, top_k=3):
     similarities = np.dot(d_norms, q_norm)
     top_indices = np.argsort(similarities)[::-1][:top_k]
     return [chunks[i] for i in top_indices]
-
-# Streaming Response Generator for instant output
-def stream_response(client, prompt):
-    response = client.models.generate_content_stream(
-        model="gemini-3.8-flash",
-        contents=prompt
-    )
-    for chunk in response:
-        if chunk.text:
-            yield chunk.text
 
 if process_btn:
     if not api_key:
@@ -134,18 +124,26 @@ if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් අහ�
 
         with st.chat_message("assistant"):
             try:
-                client = genai.Client(api_key=api_key)
-                
-                if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
-                    q_vec = np.array(get_batch_embeddings(client, [prompt]), dtype='float32')
-                    relevant_chunks = find_top_chunks(q_vec, st.session_state["doc_vecs"], st.session_state["chunks"], top_k=3)
-                    context = "\n\n".join(relevant_chunks)
-                    full_prompt = f"Answer concisely based on the PDF Context if relevant, otherwise use general knowledge. Answer in the user's language.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
-                else:
-                    full_prompt = f"Answer concisely and clearly in the user's language (Sinhala or English).\n\nQuestion: {prompt}"
+                with st.spinner("සිතමින් පවතී..."):
+                    client = genai.Client(api_key=api_key)
+                    
+                    if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
+                        q_vec = np.array(get_batch_embeddings(client, [prompt])[0], dtype='float32')
+                        relevant_chunks = find_top_chunks(q_vec, st.session_state["doc_vecs"], st.session_state["chunks"], top_k=3)
+                        context = "\n\n".join(relevant_chunks)
+                        full_prompt = f"Answer concisely and quickly based on the PDF Context if relevant, otherwise use general knowledge. Answer in the user's language.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
+                    else:
+                        full_prompt = f"Answer concisely, clearly, and directly in the user's language (Sinhala or English).\n\nQuestion: {prompt}"
 
-                # Stream the answer live word-by-word
-                full_answer = st.write_stream(stream_response(client, full_prompt))
-                st.session_state.messages.append({"role": "assistant", "content": full_answer})
+                    response = client.models.generate_content(
+                        model="gemini-3.8-flash",
+                        contents=full_prompt,
+                        config=types.GenerateContentConfig(
+                            thinking_config=types.ThinkingConfig(thinking_budget=0)
+                        )
+                    )
+                    answer = response.text
+                    st.markdown(answer)
+                    st.session_state.messages.append({"role": "assistant", "content": answer})
             except Exception as e:
                 st.error(f"පිළිතුර ලබාගැනීමේදී දෝෂයක් ඇති විය: {e}")
