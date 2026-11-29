@@ -4,9 +4,9 @@ from google import genai
 import numpy as np
 import os
 
-st.set_page_config(page_title="Hybrid AI Assistant", page_icon="🤖", layout="wide")
-st.title("🤖 Hybrid AI Knowledge Assistant")
-st.caption("PDF ගොනු වලින් මෙන්ම ලෝකයේ ඕනෑම ප්‍රශ්නයකට පිළිතුරු දෙන ඔයාගේ AI සහායකයා")
+st.set_page_config(page_title="Fast Hybrid AI Assistant", page_icon="⚡", layout="wide")
+st.title("⚡ Fast Hybrid AI Knowledge Assistant")
+st.caption("සජීවී වේගවත් පිළිතුරු සමඟ PDF සහ ඕනෑම ප්‍රශ්නයකට උත්තර දෙන AI සහායකයා")
 
 MEMORY_FILE = "rag_memory.npz"
 
@@ -62,7 +62,7 @@ def get_embedding(client, text):
             return res.embeddings.values
         except Exception:
             continue
-    raise Exception("Embedding model not available for this API key.")
+    raise Exception("Embedding model not available.")
 
 def find_top_chunks(query_vec, doc_vecs, chunks, top_k=3):
     q_norm = query_vec / (np.linalg.norm(query_vec) + 1e-10)
@@ -70,18 +70,6 @@ def find_top_chunks(query_vec, doc_vecs, chunks, top_k=3):
     similarities = np.dot(d_norms, q_norm)
     top_indices = np.argsort(similarities)[::-1][:top_k]
     return [chunks[i] for i in top_indices]
-
-def generate_smart_response(client, prompt):
-    models_to_try = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash"]
-    last_err = None
-    for m in models_to_try:
-        try:
-            res = client.models.generate_content(model=m, contents=prompt)
-            return res.text
-        except Exception as e:
-            last_err = e
-            continue
-    raise last_err
 
 if process_btn:
     if not api_key:
@@ -136,20 +124,30 @@ if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් අහ�
             st.markdown(prompt)
 
         with st.chat_message("assistant"):
+            message_placeholder = st.empty()
+            full_answer = ""
             try:
-                with st.spinner("සිතමින් පවතී..."):
-                    client = genai.Client(api_key=api_key)
-                    
-                    if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
-                        q_vec = np.array(get_embedding(client, prompt), dtype='float32')
-                        relevant_chunks = find_top_chunks(q_vec, st.session_state["doc_vecs"], st.session_state["chunks"], top_k=3)
-                        context = "\n\n".join(relevant_chunks)
-                        full_prompt = f"Give a short, direct, and clear answer based on the PDF Context if relevant, otherwise use general knowledge. Answer in the user's language.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
-                    else:
-                        full_prompt = f"Give a short, direct, and clear answer in the user's language (Sinhala or English).\n\nQuestion: {prompt}"
+                client = genai.Client(api_key=api_key)
+                
+                if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
+                    q_vec = np.array(get_embedding(client, prompt), dtype='float32')
+                    relevant_chunks = find_top_chunks(q_vec, st.session_state["doc_vecs"], st.session_state["chunks"], top_k=3)
+                    context = "\n\n".join(relevant_chunks)
+                    full_prompt = f"Give a short, direct, and clear answer based on the PDF Context if relevant, otherwise use general knowledge. Answer in the user's language.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
+                else:
+                    full_prompt = f"Give a short, direct, and clear answer in the user's language (Sinhala or English).\n\nQuestion: {prompt}"
 
-                    answer = generate_smart_response(client, full_prompt)
-                    st.markdown(answer)
-                    st.session_state.messages.append({"role": "assistant", "content": answer})
+                # Stream chunks directly into placeholder for instant display
+                response_stream = client.models.generate_content_stream(
+                    model="gemini-3.8-flash",
+                    contents=full_prompt
+                )
+                for chunk in response_stream:
+                    if chunk.text:
+                        full_answer += chunk.text
+                        message_placeholder.markdown(full_answer + "▌")
+                
+                message_placeholder.markdown(full_answer)
+                st.session_state.messages.append({"role": "assistant", "content": full_answer})
             except Exception as e:
                 st.error(f"පිළිතුර ලබාගැනීමේදී දෝෂයක් ඇති විය: {e}")
