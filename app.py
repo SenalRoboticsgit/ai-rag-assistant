@@ -4,11 +4,16 @@ from google import genai
 import numpy as np
 import os
 
-st.set_page_config(page_title="Hybrid AI Assistant", page_icon="🤖", layout="wide")
-st.title("🤖 Hybrid AI Knowledge Assistant")
-st.caption("PDF ගොනු වලින් මෙන්ම ලෝකයේ ඕනෑම ප්‍රශ්නයකට පිළිතුරු දෙන ඔයාගේ AI සහායකයා")
+st.set_page_config(page_title="Super-Fast Hybrid AI", page_icon="⚡", layout="wide")
+st.title("⚡ Super-Fast Hybrid AI Assistant")
+st.caption("තත්පර කිහිපයකින් PDF සහ ඕනෑම ප්‍රශ්නයකට පිළිතුරු දෙන වේගවත් AI සහායකයා")
 
 MEMORY_FILE = "rag_memory.npz"
+
+# Cache the Gemini client so it doesn't reconnect on every message (Saves 2-3 seconds!)
+@st.cache_resource
+def get_client(key):
+    return genai.Client(api_key=key)
 
 if "doc_vecs" not in st.session_state and os.path.exists(MEMORY_FILE):
     data = np.load(MEMORY_FILE, allow_pickle=True)
@@ -46,7 +51,7 @@ if clear_btn:
     st.session_state.messages = []
     st.rerun()
 
-def get_text_chunks(text, chunk_size=1000, overlap=200):
+def get_text_chunks(text, chunk_size=1000, overlap=150):
     chunks = []
     start = 0
     while start < len(text):
@@ -56,25 +61,19 @@ def get_text_chunks(text, chunk_size=1000, overlap=200):
     return chunks
 
 def get_embedding(client, text):
-    for emb_model in ["gemini-embedding-001", "text-embedding-004"]:
-        try:
-            res = client.models.embed_content(model=emb_model, contents=text)
-            return res.embeddings.values
-        except Exception:
-            continue
-    raise Exception("Embedding model not available for this API key.")
+    res = client.models.embed_content(model="gemini-embedding-001", contents=text)
+    return res.embeddings.values
 
-def find_top_chunks(query_vec, doc_vecs, chunks, top_k=3):
+def find_top_chunks(query_vec, doc_vecs, chunks, top_k=2):
     q_norm = query_vec / (np.linalg.norm(query_vec) + 1e-10)
     d_norms = doc_vecs / (np.linalg.norm(doc_vecs, axis=1, keepdims=True) + 1e-10)
     similarities = np.dot(d_norms, q_norm)
     top_indices = np.argsort(similarities)[::-1][:top_k]
     return [chunks[i] for i in top_indices]
 
-def generate_smart_response(client, prompt):
-    models_to_try = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash"]
-    last_err = None
-    for m in models_to_try:
+def fast_generate(client, prompt):
+    # Use the fastest Lite model first, fallback to standard Flash if needed
+    for m in ["gemini-3.8-flash-lite", "gemini-3.8-flash"]:
         try:
             res = client.models.generate_content(model=m, contents=prompt)
             return res.text
@@ -90,8 +89,8 @@ if process_btn:
         st.sidebar.warning("මුලින්ම PDF ගොනුවක් තෝරන්න!")
     else:
         try:
-            with st.spinner("PDF කියවා Save කරමින් පවතී..."):
-                client = genai.Client(api_key=api_key)
+            with st.spinner("PDF Save කරමින් පවතී..."):
+                client = get_client(api_key)
                 raw_text = ""
                 for pdf in uploaded_files:
                     reader = PdfReader(pdf)
@@ -115,10 +114,10 @@ if process_btn:
                         st.session_state["chunks"] = new_chunks
 
                     np.savez(MEMORY_FILE, vecs=st.session_state["doc_vecs"], chunks=np.array(st.session_state["chunks"], dtype=object))
-                    st.success("✅ සාර්ථකව AI මතකයට Save වුණා!")
+                    st.success("✅ සාර්ථකව Save වුණා!")
                     st.rerun()
         except Exception as e:
-            st.error(f"PDF සැකසීමේ දෝෂය: {e}")
+            st.error(f"PDF දෝෂය: {e}")
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -137,20 +136,18 @@ if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් අහ�
 
         with st.chat_message("assistant"):
             try:
-                with st.spinner("සිතමින් පවතී..."):
-                    client = genai.Client(api_key=api_key)
-                    
-                    if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
-                        q_vec = np.array(get_embedding(client, prompt), dtype='float32')
-                        relevant_chunks = find_top_chunks(q_vec, st.session_state["doc_vecs"], st.session_state["chunks"], top_k=2)
-                        context = "\n\n".join(relevant_chunks)
-                        full_prompt = f"Answer in 2-3 short sentences based on the PDF Context if relevant, otherwise use general knowledge. Answer in the user's language.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
-                    else:
-                        full_prompt = f"Answer in 2-3 short, direct sentences in the user's language (Sinhala or English).\n\nQuestion: {prompt}"
+                client = get_client(api_key)
+                
+                if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
+                    q_vec = np.array(get_embedding(client, prompt), dtype='float32')
+                    relevant_chunks = find_top_chunks(q_vec, st.session_state["doc_vecs"], st.session_state["chunks"], top_k=2)
+                    context = "\n\n".join(relevant_chunks)
+                    full_prompt = f"Answer briefly and directly based on the PDF Context if relevant, otherwise use general knowledge. Language: same as question.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
+                else:
+                    full_prompt = f"Answer briefly and directly in the same language as the question.\n\nQuestion: {prompt}"
 
-                    answer = generate_smart_response(client, full_prompt)
-                    st.markdown(answer)
-                    st.session_state.messages.append({"role": "assistant", "content": answer})
+                answer = fast_generate(client, full_prompt)
+                st.markdown(answer)
+                st.session_state.messages.append({"role": "assistant", "content": answer})
             except Exception as e:
-                st.error(f"පිළිතුර ලබාගැනීමේදී දෝෂයක් ඇති විය: {e}")
-
+                st.error(f"දෝෂයක් ඇති විය: {e}")
