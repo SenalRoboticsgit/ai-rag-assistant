@@ -20,8 +20,13 @@ if "doc_vecs" not in st.session_state and os.path.exists(MEMORY_FILE):
 # Sidebar for API Key & File Upload
 with st.sidebar:
     st.header("⚙️ සැකසුම් (Settings)")
-    # Check if API key is stored in Streamlit Cloud Secrets
-    default_key = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") else ""
+    default_key = ""
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            default_key = st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        pass
+
     api_key = st.text_input("Gemini API Key එක ඇතුළත් කරන්න:", value=default_key, type="password")
     
     uploaded_files = st.file_uploader("PDF ගොනු Upload කරන්න", type=["pdf"], accept_multiple_files=True)
@@ -53,49 +58,59 @@ def get_text_chunks(text, chunk_size=1000, overlap=200):
         start += chunk_size - overlap
     return chunks
 
+# Helper function to get embedding vector safely
+def get_embedding(client, text):
+    res = client.models.embed_content(
+        model="gemini-embedding-001",
+        contents=text
+    )
+    return res.embeddings[0].values
+
 # Cosine Similarity Search
 def find_top_chunks(query_vec, doc_vecs, chunks, top_k=3):
-    q_norm = query_vec / np.linalg.norm(query_vec)
-    d_norms = doc_vecs / np.linalg.norm(doc_vecs, axis=1, keepdims=True)
+    q_norm = query_vec / (np.linalg.norm(query_vec) + 1e-10)
+    d_norms = doc_vecs / (np.linalg.norm(doc_vecs, axis=1, keepdims=True) + 1e-10)
     similarities = np.dot(d_norms, q_norm)
     top_indices = np.argsort(similarities)[::-1][:top_k]
     return [chunks[i] for i in top_indices]
 
 # Process PDFs & Save to Persistent Memory
-if process_btn and uploaded_files and api_key:
-    with st.spinner("PDF කියවා Persistent Memory එකට Save කරමින් පවතී..."):
-        client = genai.Client(api_key=api_key)
-        raw_text = ""
-        for pdf in uploaded_files:
-            reader = PdfReader(pdf)
-            for page in reader.pages:
-                extracted = page.extract_text()
-                if extracted:
-                    raw_text += extracted + "\n"
-        
-        new_chunks = get_text_chunks(raw_text)
-        new_embeddings = []
-        for chunk in new_chunks:
-            res = client.models.embed_content(
-                model="text-embedding-004",
-                contents=chunk
-            )
-            new_embeddings.append(res.embeddings[0].values)
-        
-        new_vecs = np.array(new_embeddings, dtype='float32')
+if process_btn:
+    if not api_key:
+        st.sidebar.error("මුලින්ම Gemini API Key එක ඇතුළත් කරන්න!")
+    elif not uploaded_files:
+        st.sidebar.warning("මුලින්ම PDF ගොනුවක් තෝරන්න!")
+    else:
+        try:
+            with st.spinner("PDF කියවා Persistent Memory එකට Save කරමින් පවතී..."):
+                client = genai.Client(api_key=api_key)
+                raw_text = ""
+                for pdf in uploaded_files:
+                    reader = PdfReader(pdf)
+                    for page in reader.pages:
+                        extracted = page.extract_text()
+                        if extracted:
+                            raw_text += extracted + "\n"
+                
+                if not raw_text.strip():
+                    st.error("මෙම PDF ගොනුවෙන් අකුරු කියවීමට නොහැක (Scanned Image PDF එකක් විය හැක).")
+                else:
+                    new_chunks = get_text_chunks(raw_text)
+                    new_embeddings = [get_embedding(client, chunk) for chunk in new_chunks]
+                    new_vecs = np.array(new_embeddings, dtype='float32')
 
-        # Append to existing memory if present
-        if "doc_vecs" in st.session_state:
-            st.session_state["doc_vecs"] = np.vstack([st.session_state["doc_vecs"], new_vecs])
-            st.session_state["chunks"].extend(new_chunks)
-        else:
-            st.session_state["doc_vecs"] = new_vecs
-            st.session_state["chunks"] = new_chunks
+                    if "doc_vecs" in st.session_state:
+                        st.session_state["doc_vecs"] = np.vstack([st.session_state["doc_vecs"], new_vecs])
+                        st.session_state["chunks"].extend(new_chunks)
+                    else:
+                        st.session_state["doc_vecs"] = new_vecs
+                        st.session_state["chunks"] = new_chunks
 
-        # Save permanently to disk
-        np.savez(MEMORY_FILE, vecs=st.session_state["doc_vecs"], chunks=np.array(st.session_state["chunks"], dtype=object))
-        st.success("✅ සාර්ථකව AI මතකයට Save වුණා!")
-        st.rerun()
+                    np.savez(MEMORY_FILE, vecs=st.session_state["doc_vecs"], chunks=np.array(st.session_state["chunks"], dtype=object))
+                    st.success("✅ සාර්ථකව AI මතකයට Save වුණා!")
+                    st.rerun()
+        except Exception as e:
+            st.error(f"දෝෂයක් ඇති විය (Error): {e}")
 
 # Chat Interface
 if "messages" not in st.session_state:
@@ -107,7 +122,7 @@ for msg in st.session_state.messages:
 
 if prompt := st.chat_input("ඔයාගේ PDF එක ගැන ප්‍රශ්නයක් අහන්න..."):
     if not api_key:
-        st.error("කරුණාකර Gemini API Key එක ඇතුළත් කරන්න.")
+        st.error("කරුණාකර වම් පැත්තේ තීරුවට Gemini API Key එක ඇතුළත් කරන්න.")
     elif "doc_vecs" not in st.session_state:
         st.warning("මුලින්ම PDF ගොනුවක් Upload කර 'Save & Process' ඔබන්න.")
     else:
@@ -116,23 +131,20 @@ if prompt := st.chat_input("ඔයාගේ PDF එක ගැන ප්‍රශ
             st.markdown(prompt)
 
         with st.chat_message("assistant"):
-            with st.spinner("සිතමින් පවතී..."):
-                client = genai.Client(api_key=api_key)
-                q_res = client.models.embed_content(
-                    model="text-embedding-004",
-                    contents=prompt
-                )
-                q_vec = np.array(q_res.embeddings[0].values, dtype='float32')
-                
-                relevant_chunks = find_top_chunks(
-                    q_vec, 
-                    st.session_state["doc_vecs"], 
-                    st.session_state["chunks"], 
-                    top_k=3
-                )
-                context = "\n\n".join(relevant_chunks)
-                
-                full_prompt = f"""You are a helpful AI assistant. Answer the user's question based ONLY on the provided context. 
+            try:
+                with st.spinner("සිතමින් පවතී..."):
+                    client = genai.Client(api_key=api_key)
+                    q_vec = np.array(get_embedding(client, prompt), dtype='float32')
+                    
+                    relevant_chunks = find_top_chunks(
+                        q_vec, 
+                        st.session_state["doc_vecs"], 
+                        st.session_state["chunks"], 
+                        top_k=3
+                    )
+                    context = "\n\n".join(relevant_chunks)
+                    
+                    full_prompt = f"""You are a helpful AI assistant. Answer the user's question based ONLY on the provided context. 
 If the answer is not in the context, say that you cannot find it in the uploaded documents. Answer in the same language the user asks (Sinhala or English).
 
 Context:
@@ -140,10 +152,12 @@ Context:
 
 Question: {prompt}"""
 
-                response = client.models.generate_content(
-                    model="gemini-2.5-flash",
-                    contents=full_prompt
-                )
-                answer = response.text
-                st.markdown(answer)
-                st.session_state.messages.append({"role": "assistant", "content": answer})
+                    response = client.models.generate_content(
+                        model="gemini-2.5-flash",
+                        contents=full_prompt
+                    )
+                    answer = response.text
+                    st.markdown(answer)
+                    st.session_state.messages.append({"role": "assistant", "content": answer})
+            except Exception as e:
+                st.error(f"පිළිතුර ලබාගැනීමේදී දෝෂයක් ඇති විය: {e}")
