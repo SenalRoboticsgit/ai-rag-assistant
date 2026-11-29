@@ -4,20 +4,17 @@ from google import genai
 import numpy as np
 import os
 
-# Page Config
-st.set_page_config(page_title="Hybrid AI Assistant (RAG + General AI)", page_icon="🤖", layout="wide")
+st.set_page_config(page_title="Hybrid AI Assistant", page_icon="🤖", layout="wide")
 st.title("🤖 Hybrid AI Knowledge Assistant")
 st.caption("PDF ගොනු වලින් මෙන්ම ලෝකයේ ඕනෑම ප්‍රශ්නයකට පිළිතුරු දෙන ඔයාගේ AI සහායකයා")
 
 MEMORY_FILE = "rag_memory.npz"
 
-# Load saved memory if available
 if "doc_vecs" not in st.session_state and os.path.exists(MEMORY_FILE):
     data = np.load(MEMORY_FILE, allow_pickle=True)
     st.session_state["doc_vecs"] = data["vecs"]
     st.session_state["chunks"] = data["chunks"].tolist()
 
-# Sidebar for API Key & File Upload
 with st.sidebar:
     st.header("⚙️ සැකසුම් (Settings)")
     default_key = ""
@@ -27,7 +24,7 @@ with st.sidebar:
     except Exception:
         pass
 
-    api_key = st.text_input("Gemini API Key එක ඇතුළත් කරන්න:", value=default_key, type="password")
+    api_key = st.text_input("Gemini API Key එක ඇතුළත් කරන්න:", value=default_key, type="password").strip()
     
     st.divider()
     st.subheader("📄 PDF දත්ත එකතු කිරීම (විකල්ප)")
@@ -40,10 +37,7 @@ with st.sidebar:
 
     if "chunks" in st.session_state:
         st.success(f"💾 PDF මතකයේ කොටස්: {len(st.session_state['chunks'])}")
-    else:
-        st.info("💡 PDF නැතුව වුණත් ඕනෑම ප්‍රශ්නයක් කෙලින්ම අහන්න පුළුවන්!")
 
-# Clear Memory Logic
 if clear_btn:
     if os.path.exists(MEMORY_FILE):
         os.remove(MEMORY_FILE)
@@ -52,7 +46,6 @@ if clear_btn:
     st.session_state.messages = []
     st.rerun()
 
-# Helper function to split text
 def get_text_chunks(text, chunk_size=1000, overlap=200):
     chunks = []
     start = 0
@@ -62,15 +55,15 @@ def get_text_chunks(text, chunk_size=1000, overlap=200):
         start += chunk_size - overlap
     return chunks
 
-# Helper function to get embedding vector safely
 def get_embedding(client, text):
-    res = client.models.embed_content(
-        model="gemini-embedding-001",
-        contents=text
-    )
-    return res.embeddings[0].values
+    for emb_model in ["gemini-embedding-001", "text-embedding-004"]:
+        try:
+            res = client.models.embed_content(model=emb_model, contents=text)
+            return res.embeddings.values
+        except Exception:
+            continue
+    raise Exception("Embedding model not available for this API key.")
 
-# Cosine Similarity Search
 def find_top_chunks(query_vec, doc_vecs, chunks, top_k=3):
     q_norm = query_vec / (np.linalg.norm(query_vec) + 1e-10)
     d_norms = doc_vecs / (np.linalg.norm(doc_vecs, axis=1, keepdims=True) + 1e-10)
@@ -78,7 +71,19 @@ def find_top_chunks(query_vec, doc_vecs, chunks, top_k=3):
     top_indices = np.argsort(similarities)[::-1][:top_k]
     return [chunks[i] for i in top_indices]
 
-# Process PDFs & Save to Persistent Memory
+def generate_smart_response(client, prompt):
+    # Updated to use the latest gemini-3.8-flash model first
+    models_to_try = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash"]
+    last_err = None
+    for m in models_to_try:
+        try:
+            res = client.models.generate_content(model=m, contents=prompt)
+            return res.text
+        except Exception as e:
+            last_err = e
+            continue
+    raise last_err
+
 if process_btn:
     if not api_key:
         st.sidebar.error("මුලින්ම Gemini API Key එක ඇතුළත් කරන්න!")
@@ -86,7 +91,7 @@ if process_btn:
         st.sidebar.warning("මුලින්ම PDF ගොනුවක් තෝරන්න!")
     else:
         try:
-            with st.spinner("PDF කියවා Persistent Memory එකට Save කරමින් පවතී..."):
+            with st.spinner("PDF කියවා Save කරමින් පවතී..."):
                 client = genai.Client(api_key=api_key)
                 raw_text = ""
                 for pdf in uploaded_files:
@@ -97,7 +102,7 @@ if process_btn:
                             raw_text += extracted + "\n"
                 
                 if not raw_text.strip():
-                    st.error("මෙම PDF ගොනුවෙන් අකුරු කියවීමට නොහැක (Scanned Image PDF එකක් විය හැක).")
+                    st.error("මෙම PDF ගොනුවෙන් අකුරු කියවීමට නොහැක.")
                 else:
                     new_chunks = get_text_chunks(raw_text)
                     new_embeddings = [get_embedding(client, chunk) for chunk in new_chunks]
@@ -114,9 +119,8 @@ if process_btn:
                     st.success("✅ සාර්ථකව AI මතකයට Save වුණා!")
                     st.rerun()
         except Exception as e:
-            st.error(f"දෝෂයක් ඇති විය (Error): {e}")
+            st.error(f"PDF සැකසීමේ දෝෂය: {e}")
 
-# Chat Interface
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
@@ -124,7 +128,7 @@ for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් හෝ PDF එක ගැන ප්‍රශ්නයක් අහන්න..."):
+if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් අහන්න..."):
     if not api_key:
         st.error("කරුණාකර වම් පැත්තේ තීරුවට Gemini API Key එක ඇතුළත් කරන්න.")
     else:
@@ -137,38 +141,15 @@ if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් හෝ P
                 with st.spinner("සිතමින් පවතී..."):
                     client = genai.Client(api_key=api_key)
                     
-                    # Check if PDF documents are in memory
                     if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
                         q_vec = np.array(get_embedding(client, prompt), dtype='float32')
-                        relevant_chunks = find_top_chunks(
-                            q_vec, 
-                            st.session_state["doc_vecs"], 
-                            st.session_state["chunks"], 
-                            top_k=3
-                        )
+                        relevant_chunks = find_top_chunks(q_vec, st.session_state["doc_vecs"], st.session_state["chunks"], top_k=3)
                         context = "\n\n".join(relevant_chunks)
-                        
-                        full_prompt = f"""You are an intelligent Hybrid AI Assistant. 
-First, check if the user's question can be answered using the provided PDF Context below. 
-- If the answer IS in the PDF Context, answer accurately based on it (and mention briefly that it is from the uploaded document).
-- If the answer is NOT in the PDF Context, use your general knowledge to give a helpful, accurate answer.
-Answer in the same language the user asks (Sinhala or English).
-
-PDF Context:
-{context}
-
-Question: {prompt}"""
+                        full_prompt = f"Answer based on the PDF Context if relevant, otherwise use general knowledge. Answer in the user's language.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
                     else:
-                        # General AI Mode (No PDF uploaded)
-                        full_prompt = f"""You are a helpful, intelligent AI assistant. Answer the user's question clearly and accurately in the same language they ask (Sinhala or English).
+                        full_prompt = f"Answer clearly and accurately in the user's language (Sinhala or English).\n\nQuestion: {prompt}"
 
-Question: {prompt}"""
-
-                    response = client.models.generate_content(
-                        model="gemini-2.5-flash",
-                        contents=full_prompt
-                    )
-                    answer = response.text
+                    answer = generate_smart_response(client, full_prompt)
                     st.markdown(answer)
                     st.session_state.messages.append({"role": "assistant", "content": answer})
             except Exception as e:
