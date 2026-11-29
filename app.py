@@ -5,9 +5,9 @@ import numpy as np
 import os
 
 # Page Config
-st.set_page_config(page_title="AI Document Assistant (RAG)", page_icon="🤖", layout="wide")
-st.title("🤖 AI Personal Knowledge Assistant (RAG)")
-st.caption("Persistent Memory සමඟ ඔයාගේ PDF දත්ත ස්ථිරව මතක තබාගන්නා AI සහායකයා")
+st.set_page_config(page_title="Hybrid AI Assistant (RAG + General AI)", page_icon="🤖", layout="wide")
+st.title("🤖 Hybrid AI Knowledge Assistant")
+st.caption("PDF ගොනු වලින් මෙන්ම ලෝකයේ ඕනෑම ප්‍රශ්නයකට පිළිතුරු දෙන ඔයාගේ AI සහායකයා")
 
 MEMORY_FILE = "rag_memory.npz"
 
@@ -29,6 +29,8 @@ with st.sidebar:
 
     api_key = st.text_input("Gemini API Key එක ඇතුළත් කරන්න:", value=default_key, type="password")
     
+    st.divider()
+    st.subheader("📄 PDF දත්ත එකතු කිරීම (විකල්ප)")
     uploaded_files = st.file_uploader("PDF ගොනු Upload කරන්න", type=["pdf"], accept_multiple_files=True)
     col1, col2 = st.columns(2)
     with col1:
@@ -37,7 +39,9 @@ with st.sidebar:
         clear_btn = st.button("Clear Memory")
 
     if "chunks" in st.session_state:
-        st.success(f"💾 මතකයේ ඇති කොටස්: {len(st.session_state['chunks'])}")
+        st.success(f"💾 PDF මතකයේ කොටස්: {len(st.session_state['chunks'])}")
+    else:
+        st.info("💡 PDF නැතුව වුණත් ඕනෑම ප්‍රශ්නයක් කෙලින්ම අහන්න පුළුවන්!")
 
 # Clear Memory Logic
 if clear_btn:
@@ -120,11 +124,9 @@ for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-if prompt := st.chat_input("ඔයාගේ PDF එක ගැන ප්‍රශ්නයක් අහන්න..."):
+if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් හෝ PDF එක ගැන ප්‍රශ්නයක් අහන්න..."):
     if not api_key:
         st.error("කරුණාකර වම් පැත්තේ තීරුවට Gemini API Key එක ඇතුළත් කරන්න.")
-    elif "doc_vecs" not in st.session_state:
-        st.warning("මුලින්ම PDF ගොනුවක් Upload කර 'Save & Process' ඔබන්න.")
     else:
         st.session_state.messages.append({"role": "user", "content": prompt})
         with st.chat_message("user"):
@@ -134,21 +136,31 @@ if prompt := st.chat_input("ඔයාගේ PDF එක ගැන ප්‍රශ
             try:
                 with st.spinner("සිතමින් පවතී..."):
                     client = genai.Client(api_key=api_key)
-                    q_vec = np.array(get_embedding(client, prompt), dtype='float32')
                     
-                    relevant_chunks = find_top_chunks(
-                        q_vec, 
-                        st.session_state["doc_vecs"], 
-                        st.session_state["chunks"], 
-                        top_k=3
-                    )
-                    context = "\n\n".join(relevant_chunks)
-                    
-                    full_prompt = f"""You are a helpful AI assistant. Answer the user's question based ONLY on the provided context. 
-If the answer is not in the context, say that you cannot find it in the uploaded documents. Answer in the same language the user asks (Sinhala or English).
+                    # Check if PDF documents are in memory
+                    if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
+                        q_vec = np.array(get_embedding(client, prompt), dtype='float32')
+                        relevant_chunks = find_top_chunks(
+                            q_vec, 
+                            st.session_state["doc_vecs"], 
+                            st.session_state["chunks"], 
+                            top_k=3
+                        )
+                        context = "\n\n".join(relevant_chunks)
+                        
+                        full_prompt = f"""You are an intelligent Hybrid AI Assistant. 
+First, check if the user's question can be answered using the provided PDF Context below. 
+- If the answer IS in the PDF Context, answer accurately based on it (and mention briefly that it is from the uploaded document).
+- If the answer is NOT in the PDF Context, use your general knowledge to give a helpful, accurate answer.
+Answer in the same language the user asks (Sinhala or English).
 
-Context:
+PDF Context:
 {context}
+
+Question: {prompt}"""
+                    else:
+                        # General AI Mode (No PDF uploaded)
+                        full_prompt = f"""You are a helpful, intelligent AI assistant. Answer the user's question clearly and accurately in the same language they ask (Sinhala or English).
 
 Question: {prompt}"""
 
