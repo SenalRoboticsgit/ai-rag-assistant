@@ -4,9 +4,9 @@ from google import genai
 import numpy as np
 import os
 
-st.set_page_config(page_title="Hybrid AI Assistant", page_icon="🤖", layout="wide")
-st.title("🤖 Hybrid AI Knowledge Assistant")
-st.caption("PDF ගොනු වලින් මෙන්ම ලෝකයේ ඕනෑම ප්‍රශ්නයකට පිළිතුරු දෙන ඔයාගේ AI සහායකයා")
+st.set_page_config(page_title="Hybrid AI Assistant", page_icon="⚡", layout="wide")
+st.title("⚡ Hybrid AI Knowledge Assistant")
+st.caption("Auto-Model Switching සමඟ PDF සහ ඕනෑම ප්‍රශ්නයකට ක්ෂණිකව පිළිතුරු දෙන AI සහායකයා")
 
 MEMORY_FILE = "rag_memory.npz"
 
@@ -65,6 +65,33 @@ def find_top_chunks(query_vec, doc_vecs, chunks, top_k=2):
     similarities = np.dot(d_norms, q_norm)
     top_indices = np.argsort(similarities)[::-1][:top_k]
     return [chunks[i] for i in top_indices]
+
+def generate_with_auto_switch(client, prompt):
+    # Dynamically fetch available Gemini text models for this API key
+    available_models = []
+    try:
+        for m in client.models.list():
+            name = m.name.replace("models/", "")
+            if "gemini" in name and "embedding" not in name and "imagen" not in name and "veo" not in name:
+                available_models.append(name)
+    except Exception:
+        available_models = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.0-flash", "gemini-2.5-flash"]
+
+    # Put lite/flash models first for maximum speed and lower traffic
+    available_models.sort(key=lambda x: (0 if "lite" in x else (1 if "flash" in x else 2)))
+
+    last_err = None
+    for model_name in available_models:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt
+            )
+            return response.text
+        except Exception as e:
+            last_err = e
+            continue
+    raise last_err
 
 if process_btn:
     if not api_key:
@@ -131,11 +158,7 @@ if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් අහ�
                     else:
                         full_prompt = f"Answer in 2 short, direct sentences in the user's language (Sinhala or English).\n\nQuestion: {prompt}"
 
-                    response = client.models.generate_content(
-                        model="gemini-3.8-flash",
-                        contents=full_prompt
-                    )
-                    answer = response.text
+                    answer = generate_with_auto_switch(client, full_prompt)
                     st.markdown(answer)
                     st.session_state.messages.append({"role": "assistant", "content": answer})
             except Exception as e:
