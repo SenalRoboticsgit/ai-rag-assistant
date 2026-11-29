@@ -4,11 +4,10 @@ from google import genai
 from google.genai import types
 import numpy as np
 import os
-import time
 
 st.set_page_config(page_title="Fast Hybrid AI Assistant", page_icon="⚡", layout="wide")
 st.title("⚡ Fast Hybrid AI Knowledge Assistant")
-st.caption("Smart Auto-Failover සමඟ PDF සහ ඕනෑම ප්‍රශ්නයකට ක්ෂණිකව පිළිතුරු දෙන AI සහායකයා")
+st.caption("PDF ගොනු වලින් මෙන්ම ලෝකයේ ඕනෑම ප්‍රශ්නයකට ක්ෂණිකව පිළිතුරු දෙන ඔයාගේ AI සහායකයා")
 
 MEMORY_FILE = "rag_memory.npz"
 
@@ -71,31 +70,19 @@ def find_top_chunks(query_vec, doc_vecs, chunks, top_k=3):
     top_indices = np.argsort(similarities)[::-1][:top_k]
     return [chunks[i] for i in top_indices]
 
-# Fault-Tolerant Response Generator with Auto-Retry & Backup Models
-def generate_reliable_response(client, prompt):
-    models = ["gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash", "gemini-3.0-flash"]
-    last_error = None
-    
-    for model_name in models:
-        for attempt in range(2):  # Retry twice per model if 503 busy
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(
-                        thinking_config=types.ThinkingConfig(thinking_budget=0)
-                    )
-                )
-                return response.text
-            except Exception as e:
-                last_error = e
-                err_str = str(e)
-                if "503" in err_str or "UNAVAILABLE" in err_str:
-                    time.sleep(1)  # Wait 1 second and switch/retry
-                    continue
-                else:
-                    break  # If 404 Not Found, immediately move to next model
-    raise last_error
+def generate_fast_response(client, prompt):
+    # Try primary fast model first, then lite backup immediately without long loops
+    for model_name in ["gemini-3.8-flash", "gemini-3.8-flash-lite"]:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt
+            )
+            return response.text
+        except Exception as e:
+            last_err = e
+            continue
+    raise last_err
 
 if process_btn:
     if not api_key:
@@ -105,7 +92,7 @@ if process_btn:
     else:
         try:
             with st.spinner("PDF ක්ෂණිකව Save කරමින් පවතී..."):
-                client = genai.Client(api_key=api_key)
+                client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=15000))
                 raw_text = ""
                 for pdf in uploaded_files:
                     reader = PdfReader(pdf)
@@ -151,18 +138,19 @@ if prompt := st.chat_input("ඕනෑම ප්‍රශ්නයක් අහ�
 
         with st.chat_message("assistant"):
             try:
-                with st.spinner("සිතමින් පවතී..."):
-                    client = genai.Client(api_key=api_key)
+                with st.spinner("පිළිතුර සකසමින් පවතී..."):
+                    # Set 15-second timeout so it never gets stuck forever
+                    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=15000))
                     
                     if "doc_vecs" in st.session_state and len(st.session_state["chunks"]) > 0:
                         q_vec = np.array(get_batch_embeddings(client, [prompt]), dtype='float32')
                         relevant_chunks = find_top_chunks(q_vec, st.session_state["doc_vecs"], st.session_state["chunks"], top_k=3)
                         context = "\n\n".join(relevant_chunks)
-                        full_prompt = f"Answer concisely and quickly based on the PDF Context if relevant, otherwise use general knowledge. Answer in the user's language.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
+                        full_prompt = f"Answer concisely based on the PDF Context if relevant, otherwise use general knowledge. Answer in the user's language.\n\nPDF Context:\n{context}\n\nQuestion: {prompt}"
                     else:
                         full_prompt = f"Answer concisely, clearly, and directly in the user's language (Sinhala or English).\n\nQuestion: {prompt}"
 
-                    answer = generate_reliable_response(client, full_prompt)
+                    answer = generate_fast_response(client, full_prompt)
                     st.markdown(answer)
                     st.session_state.messages.append({"role": "assistant", "content": answer})
             except Exception as e:
